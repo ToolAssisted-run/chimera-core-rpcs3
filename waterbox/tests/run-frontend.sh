@@ -471,6 +471,8 @@ fi
 # addresses of the OpenGL ring buffers' mappings (patch 0065). lv2test draws
 # nothing, so this does not stand in for a game that draws: that needs the
 # firmware.
+# A check run with the RSX thread stopped by a fatal error FAILs, whatever it
+# compared.
 ts="$work/turbo"
 rm -rf "$ts"; mkdir -p "$ts/files"; cp "$game" "$ts/files/lv2test.elf"
 tscrun="$chimera_root/build/meson-linux/chimera-run"
@@ -493,8 +495,14 @@ for tsr in opengl-hw vulkan-hw; do
 	fi
 	tsrc=0
 	( cd "$chimera_root" && env -u LD_LIBRARY_PATH timeout 1800 "$tscrun" --project "$ts/$tsr.chimeraProject" "$package" --files "$ts/files" --gpu --check-turbo-states 150,300 ) > "$ts/$tsr.log" 2>&1 || tsrc=$?
+	# A check that passes with the RSX thread stopped compares machines whose
+	# renderer did nothing after it stopped: it proves nothing. The core's own
+	# lines are in the same log.
+	tsfatal="$(grep -a -m1 "Thread terminated due to fatal error" "$ts/$tsr.log" "$ts/$tsr-make.log" | sed 's/^[^:]*://' | cut -c1-160)"
 	if grep -q "^usage: chimera-run" "$ts/$tsr.log"; then
 		report "$tsleg" SKIP "this chimera-run has no --check-turbo-states (a Chimera older than 009340d4)"
+	elif [ -n "$tsfatal" ]; then
+		report "$tsleg" FAIL "the RSX thread stopped during the check: $tsfatal (see tests/work/turbo/$tsr.log)"
 	elif [ "$tsrc" = 0 ] && [ "$(grep -c '^turbo-states frame [0-9]*: the same' "$ts/$tsr.log")" = 2 ]; then
 		report "$tsleg" PASS "the states at frames 150 and 300 of lv2test are the same bytes drawn or not, as a Turbo seek runs them"
 	else

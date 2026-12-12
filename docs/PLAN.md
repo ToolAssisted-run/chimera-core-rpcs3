@@ -3658,6 +3658,8 @@ What was left, and what was done:
   watchpoints: `gl::ring_buffer::recreate`). Patch 0065 keeps the addresses
   in a table in no state, by the object's own (guest) address; the object
   holds none. A load makes the renderer again, which maps the buffers again.
+  How the table is kept small and how a load empties it is in the next
+  section.
 - `g_vw` and `g_vh` (wbx-entry.cpp), the picture's size, written only when
   the picture is asked for, are in no state, with the picture. On lv2test
   they never changed, so the check did not see them.
@@ -3665,9 +3667,13 @@ What was left, and what was done:
 Measured after (lv2test, idle, Chimera 2ce87860, llvmpipe and lavapipe, not
 a real card):
 
-- The check: the same at frames 150 and 300 on opengl-hw (27,258,249 and
-  27,205,001 bytes) and vulkan-hw (95,878,785 and 95,821,441), three times
-  each.
+- The check: the same at frames 150 and 300 on opengl-hw (26,906,153 and
+  27,012,649 bytes) and vulkan-hw (95,878,785 and 95,821,441). The first
+  version of patch 0065 (commit e080278) passed on opengl-hw too, at
+  27,258,249 and 27,205,001 bytes, but with the RSX thread stopped by a
+  fatal error: see the next section. The figures below for opengl-hw that
+  were measured with that version (after a load, Turbo time) had the same
+  fault and were not measured again.
 - Two processes playing the same 300 frames, no load and no Turbo: 0 bytes
   apart at frames 150 and 300, on both renderers.
 - Broken on purpose, the Vulkan device id back in the state: vulkan-hw
@@ -3690,3 +3696,57 @@ the core gate runs before the package exists. The Vulkan one SKIPs where
 there is no Vulkan driver. lv2test draws nothing: a game that draws needs the
 firmware, which neither CI nor the test machine has, so no drawn game was
 checked.
+
+### The ring buffers' mapping table after a load (2026-12-12, later)
+
+The table of patch 0065 started as 1,024 slots that kept their key forever,
+with a full table overwriting a slot that a live buffer might own. A load
+makes the OpenGL renderer again (Chimera gives the core a new context on
+every load, `video.rebuildOnStateLoad`, which RPCS3 leaves at its default).
+The renderer has 13 ring buffers; the teardown before the rebuild unmaps the
+buffers of the state that was loaded, while the ones that held the mappings
+were overwritten by the load, never unmapped. Their slots stayed taken.
+
+Worse, the table knew a buffer by its address only. After a load it gave a
+buffer of the loaded state the live mapping of another object at the same
+address, and the teardown unmapped a buffer the state had never mapped:
+`gl::buffer::unmap`'s check stopped the RSX thread ("Thread terminated due to
+fatal error: Verification failed"). The machine ran on without it, which is
+why MainRAM still matched and the turbo check still said "the same": lv2test
+does not need the GPU. The published package does not do this (0 fatal
+errors in the same stress run); the first version of patch 0065 did.
+
+Now:
+
+- Unmapping a buffer, or destroying the object, frees its slot (an
+  open-addressing delete that moves the entries after it back, so a lookup
+  never stops early).
+- The rebuild after a load empties the table BEFORE the teardown: every
+  mapping in it was the old context's, which is gone, so the teardown unmaps
+  nothing. The setup makes all 13 ring buffers again as new objects, so
+  nothing relies on the old ones being unmapped. No new state was needed.
+- A full table stops the emulator with an error that names it; no slot is
+  ever overwritten.
+- The rebuild prints on stderr (not the machine's memory) how many mappings
+  it forgot and how many there are after it.
+- `gl:turbo-states` and `vk:turbo-states` (run-frontend.sh) FAIL when the
+  RSX thread stopped during the check, naming the fatal error.
+
+Measured (lv2test, Chimera 2ce87860, llvmpipe and lavapipe, not a real
+card). A stress run: 500 seeks to frames in a scrambled order within 300
+frames, 243 of them back, with a state stored every 10 frames (a runner made
+for this test: chimera-run with a loop added, not committed):
+
+| package | renderer | rebuilds | RSX fatal errors | mappings after each rebuild | MainRAM at 300 |
+|---|---|---|---|---|---|
+| published | opengl-hw | (not printed) | 0 | - | - |
+| patch 0065, first version | opengl-hw | 1 | 16 | 11 | the same |
+| this | opengl-hw | 244 | 0 | 11 (11 forgotten each time) | the same |
+| this | vulkan-hw | 244 | 0 | - | the same |
+
+The turbo check on the first version of 0065 ran with 2 RSX fatal errors
+on opengl-hw; the frontend test script now FAILs it, naming the error. On
+this version: 0 fatal errors, the check the same on both renderers, two
+processes 0 bytes apart at frames 150 and 300 on both, and the frontend test
+script 4 passed, 0 failed, 5 skipped. Not done: making the table fill up on
+purpose (it would need another build of the core).

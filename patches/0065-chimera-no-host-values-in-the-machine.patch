@@ -1,7 +1,13 @@
 diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
 --- a/rpcs3/Emu/RSX/GL/GLGSRender.cpp
 +++ b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
-@@ -1388,6 +1388,23 @@
+@@ -1,4 +1,5 @@
+ #include "stdafx.h"
++#include <cstdio> // chimera: the ring buffer mappings line on stderr
+ #include "../Overlays/overlay_compile_notification.h"
+ #include "../Overlays/Shaders/shader_loading_dialog_native.h"
+ #include "GLGSRender.h"
+@@ -1388,6 +1389,23 @@
  static inline int chimera_gl_take_state_loaded(void) { return 0; }
  #endif
  
@@ -25,7 +31,7 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
  // ---- chimera: what the GPU drew is kept with the machine (chimera issue 190) ----
  //
  // A render target lives in the driver. The console's memory under it is never
-@@ -1569,7 +1586,7 @@
+@@ -1569,7 +1587,7 @@
  	// and nothing to do, because the block came with the state that was loaded
  	// and describes exactly this machine. It is left as it is, with what it
  	// says about itself.
@@ -34,7 +40,7 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
  	{
  		return;
  	}
-@@ -1772,8 +1789,7 @@
+@@ -1772,8 +1790,7 @@
  	// that is read and cleared here whether or not the id moved.
  	const bool after_load = chimera_gl_take_state_loaded() != 0;
  
@@ -44,7 +50,7 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
  	{
  		// 0 is "cannot tell" - no bridge, or a host older than the question -
  		// and a renderer that cannot tell must assume nothing moved
-@@ -1782,8 +1798,8 @@
+@@ -1782,8 +1799,8 @@
  
  	if (m_chimera_gl_context != 0 || after_load)
  	{
@@ -55,7 +61,28 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
  		// The surfaces are kept when the state that was loaded brought their
  		// pixels with it (chimera_shadow_surfaces); otherwise they go with
  		// everything else, as they always did.
-@@ -1805,7 +1821,8 @@
+@@ -1796,16 +1813,29 @@
+ 		// the clock moved, and a run that had been rewound was not the run
+ 		// that had not (vsched.cpp, "aside").
+ 		vsched_aside_begin();
++		// The ring buffers' mappings were the old context's, which is gone, so
++		// they are forgotten BEFORE the teardown: it then unmaps nothing. After a
++		// load the buffers it tears down are the loaded state's, and the table
++		// knew them by address only. It handed one the live mapping of another
++		// object at the same address, and the teardown unmapped a buffer the
++		// state had never mapped (gl::buffer::unmap's check stopped the RSX
++		// thread). Every ring buffer is made and mapped again below.
++		const usz chimera_left = gl::ring_buffer::chimera_mappings_in_use();
++		gl::ring_buffer::chimera_forget_mappings();
+ 		chimera_gl_teardown(keep_surfaces);
+ 		// the cache of what the driver has bound describes objects that are gone
+ 		gl_state.reset();
+ 		chimera_gl_setup(true);
++		// on stderr, which is not the machine's memory (the log is)
++		std::fprintf(stderr, "chimera: GL ring buffer mappings: %zu of the old context forgotten, %zu now\n",
++			static_cast<size_t>(chimera_left), static_cast<size_t>(gl::ring_buffer::chimera_mappings_in_use()));
+ 		if (keep_surfaces)
+ 		{
  			chimera_restore_surfaces();
  		}
  
@@ -65,7 +92,7 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
  
  		// Nothing the renderer thought was set up still is: the program it had
  		// bound, the framebuffer it was drawing into, the textures it had
-@@ -1835,7 +1852,7 @@
+@@ -1835,7 +1865,7 @@
  		m_textures_dirty.fill(true);
  		m_vertex_textures_dirty.fill(true);
  	}
@@ -77,7 +104,7 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
 diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp
 --- a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp
 +++ b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp
-@@ -2,6 +2,63 @@
+@@ -2,6 +2,117 @@
  #include "ring_buffer.h"
  #include "ex.h"
  
@@ -92,9 +119,12 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
 +	// chimera: the ring buffers' mappings, by the address of the object's
 +	// invisible_pointer (a guest address, the same in every run of the same
 +	// frames). In no savestate: they are the host's, and a load makes the
-+	// renderer again, which maps the buffers again. A slot keeps its key for the
-+	// next object at that address; with every slot taken, the one the key hashes
-+	// to is reused.
++	// renderer again, which maps the buffers again. A slot holds a mapping only
++	// while the buffer is mapped: unmapping it, or destroying the object, frees
++	// the slot, and the renderer empties the table when it is made again after
++	// a load. A renderer has 13 ring buffers, so the table never fills; if it
++	// ever did, the emulator stops with an error that names it rather than
++	// give a buffer another's mapping.
 +	struct chimera_mapping_slot
 +	{
 +		const void* key;
@@ -102,46 +132,97 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
 +	};
 +	constexpr usz chimera_mapping_slots = 1024;
 +	CHIMERA_RING_INVISIBLE chimera_mapping_slot s_chimera_mappings[chimera_mapping_slots];
++	CHIMERA_RING_INVISIBLE usz s_chimera_mappings_in_use;
 +
-+	chimera_mapping_slot* chimera_mapping_find(const void* key, bool make)
++	usz chimera_mapping_home(const void* key)
 +	{
-+		const usz first = (reinterpret_cast<uptr>(key) >> 3) % chimera_mapping_slots;
-+		for (usz n = 0, i = first; n < chimera_mapping_slots; n++, i = (i + 1) % chimera_mapping_slots)
++		return (reinterpret_cast<uptr>(key) >> 3) % chimera_mapping_slots;
++	}
++
++	// the slot that holds key; nullptr if none does
++	chimera_mapping_slot* chimera_mapping_find(const void* key)
++	{
++		for (usz n = 0, i = chimera_mapping_home(key); n < chimera_mapping_slots; n++, i = (i + 1) % chimera_mapping_slots)
 +		{
 +			if (s_chimera_mappings[i].key == key)
 +				return &s_chimera_mappings[i];
 +			if (!s_chimera_mappings[i].key)
++				return nullptr;
++		}
++		return nullptr;
++	}
++
++	void chimera_mapping_insert(const void* key, void* value)
++	{
++		for (usz n = 0, i = chimera_mapping_home(key); n < chimera_mapping_slots; n++, i = (i + 1) % chimera_mapping_slots)
++		{
++			if (!s_chimera_mappings[i].key)
 +			{
-+				if (!make)
-+					return nullptr;
-+				s_chimera_mappings[i].key = key;
-+				return &s_chimera_mappings[i];
++				s_chimera_mappings[i] = {key, value};
++				s_chimera_mappings_in_use++;
++				return;
 +			}
 +		}
-+		if (!make)
-+			return nullptr;
-+		s_chimera_mappings[first] = {key, nullptr};
-+		return &s_chimera_mappings[first];
++		fmt::throw_exception("chimera: the GL ring buffers' mapping table is full (%u slots): a mapped buffer was never unmapped", static_cast<u32>(chimera_mapping_slots));
++	}
++
++	// Frees a slot. Linear probing finds a key by walking from its home slot to
++	// the first empty one, so the entries after the freed slot that could not
++	// sit in their own home slot are moved back into the gap (backward shift);
++	// no entry is ever left behind an empty slot.
++	void chimera_mapping_erase(chimera_mapping_slot* slot)
++	{
++		usz gap = static_cast<usz>(slot - s_chimera_mappings);
++		for (usz j = (gap + 1) % chimera_mapping_slots; s_chimera_mappings[j].key; j = (j + 1) % chimera_mapping_slots)
++		{
++			const usz home = chimera_mapping_home(s_chimera_mappings[j].key);
++			// home cyclically in (gap, j]: the entry is reachable where it is
++			const bool stays = gap <= j ? (gap < home && home <= j) : (gap < home || home <= j);
++			if (!stays)
++			{
++				s_chimera_mappings[gap] = s_chimera_mappings[j];
++				gap = j;
++			}
++		}
++		s_chimera_mappings[gap] = {nullptr, nullptr};
++		s_chimera_mappings_in_use--;
 +	}
 +}
 +
 +void* gl::ring_buffer::invisible_pointer::get() const
 +{
-+	const chimera_mapping_slot* slot = chimera_mapping_find(this, false);
++	const chimera_mapping_slot* slot = chimera_mapping_find(this);
 +	return slot ? slot->value : nullptr;
 +}
 +
 +void gl::ring_buffer::invisible_pointer::set(void* p)
 +{
-+	if (chimera_mapping_slot* slot = chimera_mapping_find(this, p != nullptr))
++	chimera_mapping_slot* slot = chimera_mapping_find(this);
++	if (p && slot)
 +		slot->value = p;
++	else if (p)
++		chimera_mapping_insert(this, p);
++	else if (slot)
++		chimera_mapping_erase(slot);
++}
++
++usz gl::ring_buffer::chimera_mappings_in_use()
++{
++	return s_chimera_mappings_in_use;
++}
++
++void gl::ring_buffer::chimera_forget_mappings()
++{
++	for (auto& slot : s_chimera_mappings)
++		slot = {nullptr, nullptr};
++	s_chimera_mappings_in_use = 0;
 +}
 +#endif
 +
  namespace gl
  {
  	void ring_buffer::recreate(GLsizeiptr size, const void* data)
-@@ -21,7 +78,7 @@
+@@ -21,7 +132,7 @@
  		DSA_CALL_EX(NamedBufferStorage, m_id, static_cast<GLenum>(m_target), size, data, buffer_storage_flags);
  		m_memory_mapping = DSA_CALL2_RET(MapNamedBufferRange, m_id, 0, size, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
  
@@ -150,7 +231,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
  		m_data_loc = 0;
  		m_size = ::narrow<u32>(size);
  		m_memory_type = memory_type::host_visible;
-@@ -56,7 +113,7 @@
+@@ -56,7 +167,7 @@
  
  		//Align data loc to 256; allows some "guard" region so we dont trample our own data inadvertently
  		m_data_loc = utils::align(offset + alloc_size, 256);
@@ -159,7 +240,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
  	}
  
  	void ring_buffer::remove()
-@@ -103,7 +160,7 @@
+@@ -103,7 +214,7 @@
  
  	void legacy_ring_buffer::reserve_storage_on_heap(u32 alloc_size)
  	{
@@ -168,7 +249,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
  
  		u32 offset = m_data_loc;
  		if (m_data_loc) offset = utils::align(offset, 256);
-@@ -122,7 +179,7 @@
+@@ -122,7 +233,7 @@
  		m_alignment_offset = 0;
  
  		//When using debugging tools, the mapped base might not be aligned as expected
@@ -177,7 +258,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
  		if (mapped_address_base & 0xF)
  		{
  			//Unaligned result was returned. We have to modify the base address a bit
-@@ -164,7 +221,7 @@
+@@ -164,7 +275,7 @@
  		m_mapped_bytes -= real_size;
  
  		u32 local_offset = (offset - m_mapping_offset);
@@ -186,7 +267,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
  	}
  
  	void legacy_ring_buffer::remove()
-@@ -216,7 +273,7 @@
+@@ -216,7 +327,7 @@
  
  	std::pair<void*, u32> transient_ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
  	{
@@ -198,7 +279,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
 diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h
 --- a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h
 +++ b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h
-@@ -11,7 +11,22 @@
+@@ -11,11 +11,34 @@
  	protected:
  
  		u32 m_data_loc = 0;
@@ -210,6 +291,7 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h b/rpcs3/Emu/RSX/GL/glutils/r
 +		struct invisible_pointer
 +		{
 +			u8 unused = 0;
++			~invisible_pointer() { set(nullptr); }
 +			void* get() const;
 +			void set(void* p);
 +			invisible_pointer& operator=(void* p) { set(p); return *this; }
@@ -221,7 +303,18 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h b/rpcs3/Emu/RSX/GL/glutils/r
  
  		fence m_fence;
  
-@@ -112,4 +127,4 @@
+ 	public:
++#ifdef CHIMERA_CORE
++		// chimera: how many mappings the table holds, and emptying it. The
++		// renderer empties it when it is made again after a load: every mapping
++		// in it was the old context's.
++		static usz chimera_mappings_in_use();
++		static void chimera_forget_mappings();
++#endif
+ 		virtual ~ring_buffer() = default;
+ 
+ 		virtual void bind() { buffer::bind(); }
+@@ -112,4 +135,4 @@
  		buffer& get() { return m_storage; }
  		u64 size() const { return m_storage.size(); }
  	};
