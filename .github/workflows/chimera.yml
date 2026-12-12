@@ -280,15 +280,18 @@ jobs:
   frontend-gate:
     # waterbox/tests/run-frontend.sh, which until today was run by nobody.
     #
-    # Two of its six legs need no content. `game:frontend` boots lv2test.elf
+    # Four of its nine legs need no content. `game:frontend` boots lv2test.elf
     # out of the PACKAGE in Chimera's window, run headless, through the real
     # generic waterbox adapter - and requires the machine's main memory after
     # 200 frames to equal run-wbx's byte for byte. It is the only leg anywhere
     # in this project that holds the thing users DOWNLOAD to the sandbox
     # reference; everything in the other job proves things about a build tree.
     # `keybinds` requires the package's default bindings to be the
-    # machine's. The other four want Sony's firmware and a commercial disc,
-    # so they SKIP - by name, one line each, counted in the script's summary.
+    # machine's. `gl:turbo-states` and `vk:turbo-states` run Chimera's turbo
+    # states check on lv2test with --gpu (llvmpipe; the Vulkan one SKIPs on a
+    # runner with no Vulkan driver). The other five want Sony's firmware and a
+    # commercial disc, so they SKIP - by name, one line each, counted in the
+    # script's summary.
     #
     # This job COMPILES NO RPCS3. The package and run-wbx are core-gate's
     # artifacts and core.wbx is unzipped back out of the package itself, so

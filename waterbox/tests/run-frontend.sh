@@ -5,6 +5,7 @@
 # to the sandbox reference (which the core gate already holds equal to the
 # native build). Then the same over a commercial disc, a machine-shaping
 # setting, and the package's keybinds - the disc legs SKIP without content.
+# Last, Chimera's turbo states check on lv2test, under OpenGL and Vulkan.
 #
 # Usage: ./run-frontend.sh [--chimera-root <path>] [--frames N]
 set -u
@@ -457,6 +458,49 @@ elif out="$(python3 "$here/check-keybinds.py" "$work/keys.controls.json" "$wb/de
 else
 	report "keybinds" FAIL "$out"
 fi
+
+# --- 5. Chimera's turbo states check, on lv2test: no content needed ---------
+# A Turbo seek runs frames without asking for their pictures and stores states
+# on the way; each must be the bytes of a state stored after the same frames
+# shown. chimera-run --check-turbo-states plays a movie drawing every frame and
+# drawing none, from the same load, and compares the states at the frames
+# given, naming each place that differs. OpenGL, then Vulkan, through the GPU
+# bridge (--gpu: llvmpipe and lavapipe on a runner). What made them differ
+# before: the context ids Chimera changes at every load (patch 0064, and
+# patch 0065 keeps them off the stack and out of the log) and the host
+# addresses of the OpenGL ring buffers' mappings (patch 0065). lv2test draws
+# nothing, so this does not stand in for a game that draws: that needs the
+# firmware.
+ts="$work/turbo"
+rm -rf "$ts"; mkdir -p "$ts/files"; cp "$game" "$ts/files/lv2test.elf"
+tscrun="$chimera_root/build/meson-linux/chimera-run"
+for tsr in opengl-hw vulkan-hw; do
+	case $tsr in opengl-hw) tsleg=gl:turbo-states ;; *) tsleg=vk:turbo-states ;; esac
+	if [ ! -x "$tscrun" ]; then
+		report "$tsleg" SKIP "needs chimera-run ($tscrun)"
+		continue
+	fi
+	( cd "$chimera_root" && env -u LD_LIBRARY_PATH "$tscrun" --new-project "$ts/$tsr-idle.chimeraProject" "$package" "$ts/files/lv2test.elf" --settings "{\"renderer\":\"$tsr\"}" \
+		&& env -u LD_LIBRARY_PATH timeout 900 "$tscrun" --project "$ts/$tsr-idle.chimeraProject" "$package" --files "$ts/files" --gpu --frames 300 --record "$ts/$tsr-movie.txt" \
+		&& env -u LD_LIBRARY_PATH "$tscrun" --new-project "$ts/$tsr.chimeraProject" "$package" "$ts/files/lv2test.elf" "$ts/$tsr-movie.txt" --settings "{\"renderer\":\"$tsr\"}" ) > "$ts/$tsr-make.log" 2>&1
+	if grep -q "error.no_vulkan" "$ts/$tsr-make.log"; then
+		report "$tsleg" SKIP "this chimera-run handed the core no Vulkan device (no Vulkan driver here)"
+		continue
+	fi
+	if [ ! -s "$ts/$tsr-movie.txt" ]; then
+		report "$tsleg" FAIL "could not record a movie to check (see tests/work/turbo/$tsr-make.log)"
+		continue
+	fi
+	tsrc=0
+	( cd "$chimera_root" && env -u LD_LIBRARY_PATH timeout 1800 "$tscrun" --project "$ts/$tsr.chimeraProject" "$package" --files "$ts/files" --gpu --check-turbo-states 150,300 ) > "$ts/$tsr.log" 2>&1 || tsrc=$?
+	if grep -q "^usage: chimera-run" "$ts/$tsr.log"; then
+		report "$tsleg" SKIP "this chimera-run has no --check-turbo-states (a Chimera older than 009340d4)"
+	elif [ "$tsrc" = 0 ] && [ "$(grep -c '^turbo-states frame [0-9]*: the same' "$ts/$tsr.log")" = 2 ]; then
+		report "$tsleg" PASS "the states at frames 150 and 300 of lv2test are the same bytes drawn or not, as a Turbo seek runs them"
+	else
+		report "$tsleg" FAIL "exit $tsrc: $(grep -m3 '^turbo-states' "$ts/$tsr.log" | paste -sd ';' - | cut -c1-200) (see tests/work/turbo/$tsr.log)"
+	fi
+done
 
 echo
 echo "$ok ok, $failed failed, $skipped skipped"

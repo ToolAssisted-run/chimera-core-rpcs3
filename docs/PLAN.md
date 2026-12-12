@@ -3615,3 +3615,78 @@ they must: the archive's size and layout are part of the machine.
 
 Not tried: Sonic Unleashed itself (no copy of the disc is on the test
 machines), and anything on Windows.
+
+## A Turbo seek's states, and two runs of the same frames (Chimera's turbo states check, 2026-12-12)
+
+Chimera's Turbo seek runs frames without asking for their pictures and stores
+states on the way. Each must be the bytes of a state stored after the same
+frames shown, and Chimera's runner checks that (`chimera-run
+--check-turbo-states`: a movie played drawn and undrawn from the same loaded
+state, the states compared byte for byte, each place that differs named). On
+the published package (nightly 2026-11-28, lv2test.elf, idle, frames 150 and
+300, llvmpipe and lavapipe):
+
+- opengl-hw: not even the same from one try to the next. Some tries
+  differed by about 5.7 KB in 25 places, others by about 171 KB in about
+  1,170 places (the renderer's objects in `g_fixed_typemap` and the heap).
+- vulkan-hw: 3,335 bytes in 2,288 places (`loadedInstance`,
+  `g_fixed_typemap`), the same when both runs drew. Most of it went with
+  miniBox 1e5c484 (Chimera 2ce87860), which keeps host values out of the
+  guest's memory.
+
+What was left, and what was done:
+
+- **The context ids.** The GL context id and the Vulkan device id change in
+  every process and after every load. Patch 0064 keeps them in no state
+  (`ECL_INVISIBLE`, as chimera-core-azahar 5504f48 and chimera-core-ppsspp
+  175dd39). The emulator is built by CMake without emulibc.h on its include
+  path, so the patch gives the section itself, in the sandbox build only
+  (`CHIMERA_NO_TLS`, which only waterbox/guest-toolchain.cmake defines).
+- **The ids on the stack.** The rebuild after a load held the id in a local
+  across calls, and the RSX thread's stack, which a state holds, kept it
+  (8 bytes; found with a hardware watchpoint: `chimera_check_gl_context`,
+  and under Vulkan a callee of `chimera_check_vk_device`). Patch 0065
+  compares and records the id in two small functions that keep it in no
+  local.
+- **The ids and times in the log.** RPCS3's log is in the machine's memory.
+  The rebuild wrote "came from another context (old id, now new id)" and the
+  host time the rebuild took. Patch 0065 says the same without the numbers.
+- **The ring buffers' mappings.** `gl::ring_buffer` kept the address where
+  the driver mapped the buffer: a host address, another in every process.
+  Two processes that played the same frames, with no load and no Turbo,
+  stored states 50 bytes apart in 12 places under opengl-hw (hardware
+  watchpoints: `gl::ring_buffer::recreate`). Patch 0065 keeps the addresses
+  in a table in no state, by the object's own (guest) address; the object
+  holds none. A load makes the renderer again, which maps the buffers again.
+- `g_vw` and `g_vh` (wbx-entry.cpp), the picture's size, written only when
+  the picture is asked for, are in no state, with the picture. On lv2test
+  they never changed, so the check did not see them.
+
+Measured after (lv2test, idle, Chimera 2ce87860, llvmpipe and lavapipe, not
+a real card):
+
+- The check: the same at frames 150 and 300 on opengl-hw (27,258,249 and
+  27,205,001 bytes) and vulkan-hw (95,878,785 and 95,821,441), three times
+  each.
+- Two processes playing the same 300 frames, no load and no Turbo: 0 bytes
+  apart at frames 150 and 300, on both renderers.
+- Broken on purpose, the Vulkan device id back in the state: vulkan-hw
+  fails at frames 150 and 300, 8 bytes in 1 place, named
+  `VKGSRender::m_chimera_vk_device`. (`g_vw` and `g_vh` back in the state
+  were not seen: lv2test never changes the picture's size.)
+- After a load: a rewind to frame 150 in one process, and a state loaded in
+  a fresh one, leave MainRAM at frame 300 as the straight run, and the fresh
+  process draws frame 300 as the straight run did (both renderers).
+- Turbo time, 1,200 frames, published -> this: opengl-hw 7.8 -> 7.9 s,
+  vulkan-hw 7.9 -> 7.8 s (two runs each).
+- test-packages passes on the published package and this one. The
+  frontend test script: 4 passed, 0 failed, 5 skipped (they need the
+  firmware or a disc), the two new tests among the passed.
+
+Test: `gl:turbo-states` and `vk:turbo-states` in
+`waterbox/tests/run-frontend.sh` (the check at frames 150 and 300 of
+lv2test, with --gpu). They run in CI's frontend job, which has the package;
+the core gate runs before the package exists. The Vulkan one SKIPs where
+there is no Vulkan driver. lv2test draws nothing: a game that draws needs the
+firmware, which neither CI nor the test machine has, so no drawn game was
+checked.

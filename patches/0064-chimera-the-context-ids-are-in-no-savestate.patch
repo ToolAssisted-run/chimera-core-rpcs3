@@ -1,0 +1,81 @@
+diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
+--- a/rpcs3/Emu/RSX/GL/GLGSRender.cpp
++++ b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
+@@ -1723,6 +1723,19 @@
+ extern "C" void vsched_aside_begin(void);
+ extern "C" u64 vsched_aside_end(void);
+ 
++#ifdef CHIMERA_NO_TLS // the sandbox build (waterbox/guest-toolchain.cmake)
++#define ECL_INVISIBLE __attribute__((section(".ldata.invis"))) // as emulibc.h
++#endif
++#ifndef ECL_INVISIBLE
++#define ECL_INVISIBLE
++#endif
++
++// chimera: the context id is in no savestate (Chimera's owner, 2026-12-11).
++// After a load it still holds the id from before the load, which is never the
++// new one; in a fresh process the id that process started with, or 0 with the
++// load flag set (below): the objects are built again either way.
++ECL_INVISIBLE u64 GLGSRender::m_chimera_gl_context = 0;
++
+ // chimera: has the ground moved? The objects this renderer holds are names a
+ // particular GL context handed out, and a savestate carries those names into
+ // whatever session loads it. Comparing the context they came from with the one
+diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.h b/rpcs3/Emu/RSX/GL/GLGSRender.h
+--- a/rpcs3/Emu/RSX/GL/GLGSRender.h
++++ b/rpcs3/Emu/RSX/GL/GLGSRender.h
+@@ -257,8 +257,11 @@
+ protected:
+ 	void chimera_check_gl_context();
+ 
+-	// which context the objects above came from; 0 before there is one
+-	u64 m_chimera_gl_context = 0;
++	// which context the objects above came from; 0 before there is one. In
++	// no savestate (ECL_INVISIBLE, GLGSRender.cpp): Chimera gives a new id
++	// after every load, so a state that held it differed after each load of
++	// the same state (Chimera's turbo states check). There is one renderer.
++	static u64 m_chimera_gl_context;
+ 	void flip(const rsx::display_flip_info_t& info) override;
+ 
+ 	void do_local_task(rsx::FIFO::state state) override;
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+@@ -2209,6 +2209,21 @@
+ // before this renderer first looked carries 0 for the device, which then
+ // cannot vouch for what the objects are (the OpenGL renderer's trap, chimera
+ // issue 126).
++#ifdef CHIMERA_NO_TLS // the sandbox build (waterbox/guest-toolchain.cmake)
++#define ECL_INVISIBLE __attribute__((section(".ldata.invis"))) // as emulibc.h
++#endif
++#ifndef ECL_INVISIBLE
++#define ECL_INVISIBLE
++#endif
++
++// chimera: the device id is in no savestate (Chimera's owner, 2026-12-11):
++// Chimera gives a new one after every load, so a state that held it differed
++// after each load of the same state (Chimera's turbo states check). After a
++// load it holds the device from before the load; in a fresh process the one
++// that process started with, or 0 with the load flag set: the objects are
++// made again either way.
++ECL_INVISIBLE u64 VKGSRender::m_chimera_vk_device = 0;
++
+ void VKGSRender::chimera_check_vk_device(bool thread_started)
+ {
+ 	if (m_chimera_vk_rebuilding)
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.h b/rpcs3/Emu/RSX/VK/VKGSRender.h
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.h
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.h
+@@ -310,8 +310,10 @@
+ 	// the device's half of on_init_thread
+ 	void chimera_vk_thread_setup();
+ 	void chimera_check_vk_device(bool thread_started = true);
+-	// which device the objects were made on; 0 until the first look
+-	u64 m_chimera_vk_device = 0;
++	// which device the objects were made on; 0 until the first look. In no
++	// savestate (ECL_INVISIBLE, VKGSRender.cpp), as the OpenGL renderer's
++	// context id. There is one renderer.
++	static u64 m_chimera_vk_device;
+ 	bool m_chimera_vk_rebuilding = false;
+ 
+ 	// chimera: what the GPU drew is kept with the machine (VKGSRender.cpp):

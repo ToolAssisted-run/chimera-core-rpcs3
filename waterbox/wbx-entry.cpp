@@ -465,7 +465,13 @@ ECL_EXPORT int InputWasRead(void)
   return chimera_rpcs3_input_was_read();
 }
 
-static int g_vw, g_vh, g_an;
+// The picture's size, in no savestate (ECL_INVISIBLE) with the picture it
+// describes: written only when Chimera asks for the picture, which a Turbo seek
+// does not, so a size that changed during the seek left a state stored after it
+// other bytes than one stored after the same frames drawn (Chimera's turbo
+// states check). The driver works it out again whenever it is asked.
+ECL_INVISIBLE static int g_vw, g_vh;
+static int g_an;
 
 ECL_EXPORT uint32_t* GetVideoBgra(void)
 {
