@@ -288,8 +288,8 @@ jobs:
     # reference; everything in the other job proves things about a build tree.
     # `keybinds` requires the package's default bindings to be the
     # machine's. `gl:turbo-states` and `vk:turbo-states` run Chimera's turbo
-    # states check on lv2test with --gpu (llvmpipe; the Vulkan one SKIPs on a
-    # runner with no Vulkan driver). The other five want Sony's firmware and a
+    # states check on lv2test with --gpu (llvmpipe and lavapipe, installed
+    # below; the Vulkan one SKIPs on a machine with no Vulkan driver). The other five want Sony's firmware and a
     # commercial disc, so they SKIP - by name, one line each, counted in the
     # script's summary.
     #
@@ -329,7 +329,11 @@ jobs:
         # LLVM and the rpcs3 emulator library are the other job's problem.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build build-essential cmake pkg-config python3 unzip libgl1-mesa-dev libegl-dev libx11-dev libxext-dev libasound2-dev
+          # Mesa's software OpenGL (llvmpipe) and Vulkan (lavapipe), for the
+          # gl:turbo-states and vk:turbo-states tests: without a Vulkan driver
+          # the core gets no Vulkan device and its renderer stops.
+          sudo apt-get install -y --no-install-recommends meson ninja-build build-essential cmake pkg-config python3 unzip libgl1-mesa-dev libegl-dev libx11-dev libxext-dev libasound2-dev \
+            libegl-mesa0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers
 
       - name: Check out what Chimera is built from
         working-directory: chimera-checkout

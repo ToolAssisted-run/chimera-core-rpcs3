@@ -3750,3 +3750,12 @@ this version: 0 fatal errors, the check the same on both renderers, two
 processes 0 bytes apart at frames 150 and 300 on both, and the frontend test
 script 4 passed, 0 failed, 5 skipped. Not done: making the table fill up on
 purpose (it would need another build of the core).
+
+The first CI run of these tests (ebdd78e, 2026-12-12) failed vk:turbo-states:
+the frontend job installed no Vulkan driver, so the core got no Vulkan device
+and its renderer stopped ("No Vulkan device was created"). Before the rule
+above, that test would have passed with the renderer stopped. The job now
+installs Mesa's software drivers (llvmpipe and lavapipe) as the core job
+does, so the Vulkan test runs. On a machine with no Vulkan driver installed
+at all, that one error makes the test SKIP, named; with a driver installed
+it is still a FAIL.

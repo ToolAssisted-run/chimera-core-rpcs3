@@ -501,6 +501,11 @@ for tsr in opengl-hw vulkan-hw; do
 	tsfatal="$(grep -a -m1 "Thread terminated due to fatal error" "$ts/$tsr.log" "$ts/$tsr-make.log" | sed 's/^[^:]*://' | cut -c1-160)"
 	if grep -q "^usage: chimera-run" "$ts/$tsr.log"; then
 		report "$tsleg" SKIP "this chimera-run has no --check-turbo-states (a Chimera older than 009340d4)"
+	elif [ -n "$tsfatal" ] && [ "$tsr" = vulkan-hw ] && echo "$tsfatal" | grep -q "No Vulkan device was created" \
+		&& ! ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null | grep -q .; then
+		# no Vulkan driver installed here, so no device for the core; with a
+		# driver installed, the same error is a failure (below)
+		report "$tsleg" SKIP "no Vulkan driver on this machine, so the core got no Vulkan device"
 	elif [ -n "$tsfatal" ]; then
 		report "$tsleg" FAIL "the RSX thread stopped during the check: $tsfatal (see tests/work/turbo/$tsr.log)"
 	elif [ "$tsrc" = 0 ] && [ "$(grep -c '^turbo-states frame [0-9]*: the same' "$ts/$tsr.log")" = 2 ]; then
