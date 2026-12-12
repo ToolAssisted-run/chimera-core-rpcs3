@@ -77,321 +77,10 @@ diff --git a/rpcs3/Emu/RSX/GL/GLGSRender.cpp b/rpcs3/Emu/RSX/GL/GLGSRender.cpp
 diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp
 --- a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp
 +++ b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp
-@@ -1,310 +1,367 @@
--#include "stdafx.h"
--#include "ring_buffer.h"
--#include "ex.h"
--
--namespace gl
--{
--	void ring_buffer::recreate(GLsizeiptr size, const void* data)
--	{
--		if (m_id)
--		{
--			m_fence.wait_for_signal();
--			remove();
--		}
--
--		buffer::create();
--		save_binding_state save(current_target(), *this);
--
--		GLbitfield buffer_storage_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
--		if (gl::get_driver_caps().vendor_MESA) buffer_storage_flags |= GL_CLIENT_STORAGE_BIT;
--
--		DSA_CALL_EX(NamedBufferStorage, m_id, static_cast<GLenum>(m_target), size, data, buffer_storage_flags);
--		m_memory_mapping = DSA_CALL2_RET(MapNamedBufferRange, m_id, 0, size, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
--
--		ensure(m_memory_mapping != nullptr);
--		m_data_loc = 0;
--		m_size = ::narrow<u32>(size);
--		m_memory_type = memory_type::host_visible;
--	}
--
--	void ring_buffer::create(target target_, GLsizeiptr size, const void* data_)
--	{
--		m_target = target_;
--		recreate(size, data_);
--	}
--
--	std::pair<void*, u32> ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
--	{
--		u32 offset = m_data_loc;
--		if (m_data_loc) offset = utils::align(offset, alignment);
--
--		if ((offset + alloc_size) > m_size)
--		{
--			if (!m_fence.is_empty())
--			{
--				m_fence.wait_for_signal();
--			}
--			else
--			{
--				rsx_log.error("OOM Error: Ring buffer was likely being used without notify() being called");
--				glFinish();
--			}
--
--			m_data_loc = 0;
--			offset = 0;
--		}
--
--		//Align data loc to 256; allows some "guard" region so we dont trample our own data inadvertently
--		m_data_loc = utils::align(offset + alloc_size, 256);
--		return std::make_pair(static_cast<char*>(m_memory_mapping) + offset, offset);
--	}
--
--	void ring_buffer::remove()
--	{
--		if (m_memory_mapping)
--		{
--			buffer::unmap();
--
--			m_memory_mapping = nullptr;
--			m_data_loc = 0;
--			m_size = 0;
--		}
--
--		buffer::remove();
--	}
--
--	void ring_buffer::notify()
--	{
--		//Insert fence about 25% into the buffer
--		if (m_fence.is_empty() && (m_data_loc > (m_size >> 2)))
--			m_fence.reset();
--	}
--
--	// Legacy ring buffer - used when ARB_buffer_storage is not available, OR when capturing with renderdoc
--	void legacy_ring_buffer::recreate(GLsizeiptr size, const void* data)
--	{
--		if (m_id)
--			remove();
--
--		buffer::create();
--		buffer::data(size, data, GL_DYNAMIC_DRAW);
--
--		m_memory_type = memory_type::host_visible;
--		m_memory_mapping = nullptr;
--		m_data_loc = 0;
--		m_size = ::narrow<u32>(size);
--	}
--
--	void legacy_ring_buffer::create(target target_, GLsizeiptr size, const void* data_)
--	{
--		m_target = target_;
--		recreate(size, data_);
--	}
--
--	void legacy_ring_buffer::reserve_storage_on_heap(u32 alloc_size)
--	{
--		ensure(m_memory_mapping == nullptr);
--
--		u32 offset = m_data_loc;
--		if (m_data_loc) offset = utils::align(offset, 256);
--
--		const u32 block_size = utils::align(alloc_size + 16, 256);	//Overallocate just in case we need to realign base
--
--		if ((offset + block_size) > m_size)
--		{
--			buffer::data(m_size, nullptr, GL_DYNAMIC_DRAW);
--			m_data_loc = 0;
--		}
--
--		m_memory_mapping = DSA_CALL2_RET(MapNamedBufferRange, m_id, m_data_loc, block_size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
--		m_mapped_bytes = block_size;
--		m_mapping_offset = m_data_loc;
--		m_alignment_offset = 0;
--
--		//When using debugging tools, the mapped base might not be aligned as expected
--		const u64 mapped_address_base = reinterpret_cast<u64>(m_memory_mapping);
--		if (mapped_address_base & 0xF)
--		{
--			//Unaligned result was returned. We have to modify the base address a bit
--			//We lose some memory here, but the 16 byte overallocation above makes up for it
--			const u64 new_base = (mapped_address_base & ~0xF) + 16;
--			const u64 diff_bytes = new_base - mapped_address_base;
--
--			m_memory_mapping = reinterpret_cast<void*>(new_base);
--			m_mapped_bytes -= ::narrow<u32>(diff_bytes);
--			m_alignment_offset = ::narrow<u32>(diff_bytes);
--		}
--
--		ensure(m_mapped_bytes >= alloc_size);
--	}
--
--	std::pair<void*, u32> legacy_ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
--	{
--		u32 offset = m_data_loc;
--		if (m_data_loc) offset = utils::align(offset, alignment);
--
--		u32 padding = (offset - m_data_loc);
--		u32 real_size = utils::align(padding + alloc_size, alignment);	//Ensures we leave the loc pointer aligned after we exit
--
--		if (real_size > m_mapped_bytes)
--		{
--			//Missed allocation. We take a performance hit on doing this.
--			//Overallocate slightly for the next allocation if requested size is too small
--			unmap();
--			reserve_storage_on_heap(std::max(real_size, 4096U));
--
--			offset = m_data_loc;
--			if (m_data_loc) offset = utils::align(offset, alignment);
--
--			padding = (offset - m_data_loc);
--			real_size = utils::align(padding + alloc_size, alignment);
--		}
--
--		m_data_loc = offset + real_size;
--		m_mapped_bytes -= real_size;
--
--		u32 local_offset = (offset - m_mapping_offset);
--		return std::make_pair(static_cast<char*>(m_memory_mapping) + local_offset, offset + m_alignment_offset);
--	}
--
--	void legacy_ring_buffer::remove()
--	{
--		ring_buffer::remove();
--		m_mapped_bytes = 0;
--	}
--
--	void legacy_ring_buffer::unmap()
--	{
--		buffer::unmap();
--
--		m_memory_mapping = nullptr;
--		m_mapped_bytes = 0;
--		m_mapping_offset = 0;
--	}
--
--	// AMD persistent mapping workaround for driver-assisted flushing
--	void* transient_ring_buffer::map_internal(u32 offset, u32 length)
--	{
--		flush();
--
--		dirty = true;
--		return DSA_CALL2_RET(MapNamedBufferRange, m_id, offset, length, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
--	}
--
--	void transient_ring_buffer::bind()
--	{
--		flush();
--		buffer::bind();
--	}
--
--	void transient_ring_buffer::recreate(GLsizeiptr size, const void* data)
--	{
--		if (m_id)
--		{
--			m_fence.wait_for_signal();
--			remove();
--		}
--
--		buffer::create();
--		save_binding_state save(current_target(), *this);
--		DSA_CALL_EX(NamedBufferStorage, m_id, static_cast<GLenum>(m_target), size, data, GL_MAP_WRITE_BIT);
--
--		m_data_loc = 0;
--		m_size = ::narrow<u32>(size);
--		m_memory_type = memory_type::host_visible;
--	}
--
--	std::pair<void*, u32> transient_ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
--	{
--		ensure(m_memory_mapping == nullptr);
--		const auto allocation = ring_buffer::alloc_from_heap(alloc_size, alignment);
--		return { map_internal(allocation.second, alloc_size), allocation.second };
--	}
--
--	void transient_ring_buffer::flush()
--	{
--		if (dirty)
--		{
--			buffer::unmap();
--			dirty = false;
--		}
--	}
--
--	void transient_ring_buffer::unmap()
--	{
--		flush();
--	}
--
--	scratch_ring_buffer::~scratch_ring_buffer()
--	{
--		if (m_storage)
--		{
--			remove();
--		}
--	}
--
--	void scratch_ring_buffer::create(buffer::target target_, u64 size, u32 usage_flags)
--	{
--		if (m_storage)
--		{
--			remove();
--		}
--
--		m_storage.create(target_, size, nullptr, gl::buffer::memory_type::local, usage_flags);
--	}
--
--	void scratch_ring_buffer::remove()
--	{
--		if (m_storage)
--		{
--			m_storage.remove();
--		}
--
--		m_barriers.clear();
--		m_alloc_pointer = 0;
--	}
--
--	u32 scratch_ring_buffer::alloc(u32 size, u32 alignment)
--	{
--		u64 start = utils::align(m_alloc_pointer, alignment);
--		m_alloc_pointer = (start + size);
--
--		if (static_cast<GLsizeiptr>(m_alloc_pointer) > m_storage.size())
--		{
--			start = 0;
--			m_alloc_pointer = size;
--		}
--
--		pop_barrier(static_cast<u32>(start), size);
--		return static_cast<u32>(start);
--	}
--
--	void scratch_ring_buffer::pop_barrier(u32 start, u32 length)
--	{
--		const auto range = utils::address_range32::start_length(start, length);
--		m_barriers.erase(std::remove_if(m_barriers.begin(), m_barriers.end(), [&range](auto& barrier_)
--		{
--			if (barrier_->range.overlaps(range))
--			{
--				barrier_->signal.server_wait_sync();
--				barrier_->signal.destroy();
--				return true;
--			}
--
--			return false;
--		}), m_barriers.end());
--	}
--
--	void scratch_ring_buffer::push_barrier(u32 start, u32 length)
--	{
--		if (!length)
--		{
--			return;
--		}
--
--		auto barrier_ = std::make_unique<barrier>();
--		barrier_->range = utils::address_range32::start_length(start, length);
--		barrier_->signal.create();
--		m_barriers.emplace_back(std::move(barrier_));
--	}
--}
-+#include "stdafx.h"
-+#include "ring_buffer.h"
-+#include "ex.h"
-+
+@@ -2,6 +2,63 @@
+ #include "ring_buffer.h"
+ #include "ex.h"
+ 
 +#ifdef CHIMERA_CORE
 +#ifdef CHIMERA_NO_TLS // the sandbox build (waterbox/guest-toolchain.cmake)
 +#define CHIMERA_RING_INVISIBLE __attribute__((section(".ldata.invis"))) // as emulibc.h's ECL_INVISIBLE
@@ -449,443 +138,70 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.cpp b/rpcs3/Emu/RSX/GL/glutils
 +}
 +#endif
 +
-+namespace gl
-+{
-+	void ring_buffer::recreate(GLsizeiptr size, const void* data)
-+	{
-+		if (m_id)
-+		{
-+			m_fence.wait_for_signal();
-+			remove();
-+		}
-+
-+		buffer::create();
-+		save_binding_state save(current_target(), *this);
-+
-+		GLbitfield buffer_storage_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-+		if (gl::get_driver_caps().vendor_MESA) buffer_storage_flags |= GL_CLIENT_STORAGE_BIT;
-+
-+		DSA_CALL_EX(NamedBufferStorage, m_id, static_cast<GLenum>(m_target), size, data, buffer_storage_flags);
-+		m_memory_mapping = DSA_CALL2_RET(MapNamedBufferRange, m_id, 0, size, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
-+
+ namespace gl
+ {
+ 	void ring_buffer::recreate(GLsizeiptr size, const void* data)
+@@ -21,7 +78,7 @@
+ 		DSA_CALL_EX(NamedBufferStorage, m_id, static_cast<GLenum>(m_target), size, data, buffer_storage_flags);
+ 		m_memory_mapping = DSA_CALL2_RET(MapNamedBufferRange, m_id, 0, size, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
+ 
+-		ensure(m_memory_mapping != nullptr);
 +		ensure(static_cast<void*>(m_memory_mapping) != nullptr);
-+		m_data_loc = 0;
-+		m_size = ::narrow<u32>(size);
-+		m_memory_type = memory_type::host_visible;
-+	}
-+
-+	void ring_buffer::create(target target_, GLsizeiptr size, const void* data_)
-+	{
-+		m_target = target_;
-+		recreate(size, data_);
-+	}
-+
-+	std::pair<void*, u32> ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
-+	{
-+		u32 offset = m_data_loc;
-+		if (m_data_loc) offset = utils::align(offset, alignment);
-+
-+		if ((offset + alloc_size) > m_size)
-+		{
-+			if (!m_fence.is_empty())
-+			{
-+				m_fence.wait_for_signal();
-+			}
-+			else
-+			{
-+				rsx_log.error("OOM Error: Ring buffer was likely being used without notify() being called");
-+				glFinish();
-+			}
-+
-+			m_data_loc = 0;
-+			offset = 0;
-+		}
-+
-+		//Align data loc to 256; allows some "guard" region so we dont trample our own data inadvertently
-+		m_data_loc = utils::align(offset + alloc_size, 256);
+ 		m_data_loc = 0;
+ 		m_size = ::narrow<u32>(size);
+ 		m_memory_type = memory_type::host_visible;
+@@ -56,7 +113,7 @@
+ 
+ 		//Align data loc to 256; allows some "guard" region so we dont trample our own data inadvertently
+ 		m_data_loc = utils::align(offset + alloc_size, 256);
+-		return std::make_pair(static_cast<char*>(m_memory_mapping) + offset, offset);
 +		return std::make_pair(static_cast<char*>(static_cast<void*>(m_memory_mapping)) + offset, offset);
-+	}
-+
-+	void ring_buffer::remove()
-+	{
-+		if (m_memory_mapping)
-+		{
-+			buffer::unmap();
-+
-+			m_memory_mapping = nullptr;
-+			m_data_loc = 0;
-+			m_size = 0;
-+		}
-+
-+		buffer::remove();
-+	}
-+
-+	void ring_buffer::notify()
-+	{
-+		//Insert fence about 25% into the buffer
-+		if (m_fence.is_empty() && (m_data_loc > (m_size >> 2)))
-+			m_fence.reset();
-+	}
-+
-+	// Legacy ring buffer - used when ARB_buffer_storage is not available, OR when capturing with renderdoc
-+	void legacy_ring_buffer::recreate(GLsizeiptr size, const void* data)
-+	{
-+		if (m_id)
-+			remove();
-+
-+		buffer::create();
-+		buffer::data(size, data, GL_DYNAMIC_DRAW);
-+
-+		m_memory_type = memory_type::host_visible;
-+		m_memory_mapping = nullptr;
-+		m_data_loc = 0;
-+		m_size = ::narrow<u32>(size);
-+	}
-+
-+	void legacy_ring_buffer::create(target target_, GLsizeiptr size, const void* data_)
-+	{
-+		m_target = target_;
-+		recreate(size, data_);
-+	}
-+
-+	void legacy_ring_buffer::reserve_storage_on_heap(u32 alloc_size)
-+	{
+ 	}
+ 
+ 	void ring_buffer::remove()
+@@ -103,7 +160,7 @@
+ 
+ 	void legacy_ring_buffer::reserve_storage_on_heap(u32 alloc_size)
+ 	{
+-		ensure(m_memory_mapping == nullptr);
 +		ensure(static_cast<void*>(m_memory_mapping) == nullptr);
-+
-+		u32 offset = m_data_loc;
-+		if (m_data_loc) offset = utils::align(offset, 256);
-+
-+		const u32 block_size = utils::align(alloc_size + 16, 256);	//Overallocate just in case we need to realign base
-+
-+		if ((offset + block_size) > m_size)
-+		{
-+			buffer::data(m_size, nullptr, GL_DYNAMIC_DRAW);
-+			m_data_loc = 0;
-+		}
-+
-+		m_memory_mapping = DSA_CALL2_RET(MapNamedBufferRange, m_id, m_data_loc, block_size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-+		m_mapped_bytes = block_size;
-+		m_mapping_offset = m_data_loc;
-+		m_alignment_offset = 0;
-+
-+		//When using debugging tools, the mapped base might not be aligned as expected
+ 
+ 		u32 offset = m_data_loc;
+ 		if (m_data_loc) offset = utils::align(offset, 256);
+@@ -122,7 +179,7 @@
+ 		m_alignment_offset = 0;
+ 
+ 		//When using debugging tools, the mapped base might not be aligned as expected
+-		const u64 mapped_address_base = reinterpret_cast<u64>(m_memory_mapping);
 +		const u64 mapped_address_base = reinterpret_cast<u64>(static_cast<void*>(m_memory_mapping));
-+		if (mapped_address_base & 0xF)
-+		{
-+			//Unaligned result was returned. We have to modify the base address a bit
-+			//We lose some memory here, but the 16 byte overallocation above makes up for it
-+			const u64 new_base = (mapped_address_base & ~0xF) + 16;
-+			const u64 diff_bytes = new_base - mapped_address_base;
-+
-+			m_memory_mapping = reinterpret_cast<void*>(new_base);
-+			m_mapped_bytes -= ::narrow<u32>(diff_bytes);
-+			m_alignment_offset = ::narrow<u32>(diff_bytes);
-+		}
-+
-+		ensure(m_mapped_bytes >= alloc_size);
-+	}
-+
-+	std::pair<void*, u32> legacy_ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
-+	{
-+		u32 offset = m_data_loc;
-+		if (m_data_loc) offset = utils::align(offset, alignment);
-+
-+		u32 padding = (offset - m_data_loc);
-+		u32 real_size = utils::align(padding + alloc_size, alignment);	//Ensures we leave the loc pointer aligned after we exit
-+
-+		if (real_size > m_mapped_bytes)
-+		{
-+			//Missed allocation. We take a performance hit on doing this.
-+			//Overallocate slightly for the next allocation if requested size is too small
-+			unmap();
-+			reserve_storage_on_heap(std::max(real_size, 4096U));
-+
-+			offset = m_data_loc;
-+			if (m_data_loc) offset = utils::align(offset, alignment);
-+
-+			padding = (offset - m_data_loc);
-+			real_size = utils::align(padding + alloc_size, alignment);
-+		}
-+
-+		m_data_loc = offset + real_size;
-+		m_mapped_bytes -= real_size;
-+
-+		u32 local_offset = (offset - m_mapping_offset);
+ 		if (mapped_address_base & 0xF)
+ 		{
+ 			//Unaligned result was returned. We have to modify the base address a bit
+@@ -164,7 +221,7 @@
+ 		m_mapped_bytes -= real_size;
+ 
+ 		u32 local_offset = (offset - m_mapping_offset);
+-		return std::make_pair(static_cast<char*>(m_memory_mapping) + local_offset, offset + m_alignment_offset);
 +		return std::make_pair(static_cast<char*>(static_cast<void*>(m_memory_mapping)) + local_offset, offset + m_alignment_offset);
-+	}
-+
-+	void legacy_ring_buffer::remove()
-+	{
-+		ring_buffer::remove();
-+		m_mapped_bytes = 0;
-+	}
-+
-+	void legacy_ring_buffer::unmap()
-+	{
-+		buffer::unmap();
-+
-+		m_memory_mapping = nullptr;
-+		m_mapped_bytes = 0;
-+		m_mapping_offset = 0;
-+	}
-+
-+	// AMD persistent mapping workaround for driver-assisted flushing
-+	void* transient_ring_buffer::map_internal(u32 offset, u32 length)
-+	{
-+		flush();
-+
-+		dirty = true;
-+		return DSA_CALL2_RET(MapNamedBufferRange, m_id, offset, length, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-+	}
-+
-+	void transient_ring_buffer::bind()
-+	{
-+		flush();
-+		buffer::bind();
-+	}
-+
-+	void transient_ring_buffer::recreate(GLsizeiptr size, const void* data)
-+	{
-+		if (m_id)
-+		{
-+			m_fence.wait_for_signal();
-+			remove();
-+		}
-+
-+		buffer::create();
-+		save_binding_state save(current_target(), *this);
-+		DSA_CALL_EX(NamedBufferStorage, m_id, static_cast<GLenum>(m_target), size, data, GL_MAP_WRITE_BIT);
-+
-+		m_data_loc = 0;
-+		m_size = ::narrow<u32>(size);
-+		m_memory_type = memory_type::host_visible;
-+	}
-+
-+	std::pair<void*, u32> transient_ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
-+	{
+ 	}
+ 
+ 	void legacy_ring_buffer::remove()
+@@ -216,7 +273,7 @@
+ 
+ 	std::pair<void*, u32> transient_ring_buffer::alloc_from_heap(u32 alloc_size, u16 alignment)
+ 	{
+-		ensure(m_memory_mapping == nullptr);
 +		ensure(static_cast<void*>(m_memory_mapping) == nullptr);
-+		const auto allocation = ring_buffer::alloc_from_heap(alloc_size, alignment);
-+		return { map_internal(allocation.second, alloc_size), allocation.second };
-+	}
-+
-+	void transient_ring_buffer::flush()
-+	{
-+		if (dirty)
-+		{
-+			buffer::unmap();
-+			dirty = false;
-+		}
-+	}
-+
-+	void transient_ring_buffer::unmap()
-+	{
-+		flush();
-+	}
-+
-+	scratch_ring_buffer::~scratch_ring_buffer()
-+	{
-+		if (m_storage)
-+		{
-+			remove();
-+		}
-+	}
-+
-+	void scratch_ring_buffer::create(buffer::target target_, u64 size, u32 usage_flags)
-+	{
-+		if (m_storage)
-+		{
-+			remove();
-+		}
-+
-+		m_storage.create(target_, size, nullptr, gl::buffer::memory_type::local, usage_flags);
-+	}
-+
-+	void scratch_ring_buffer::remove()
-+	{
-+		if (m_storage)
-+		{
-+			m_storage.remove();
-+		}
-+
-+		m_barriers.clear();
-+		m_alloc_pointer = 0;
-+	}
-+
-+	u32 scratch_ring_buffer::alloc(u32 size, u32 alignment)
-+	{
-+		u64 start = utils::align(m_alloc_pointer, alignment);
-+		m_alloc_pointer = (start + size);
-+
-+		if (static_cast<GLsizeiptr>(m_alloc_pointer) > m_storage.size())
-+		{
-+			start = 0;
-+			m_alloc_pointer = size;
-+		}
-+
-+		pop_barrier(static_cast<u32>(start), size);
-+		return static_cast<u32>(start);
-+	}
-+
-+	void scratch_ring_buffer::pop_barrier(u32 start, u32 length)
-+	{
-+		const auto range = utils::address_range32::start_length(start, length);
-+		m_barriers.erase(std::remove_if(m_barriers.begin(), m_barriers.end(), [&range](auto& barrier_)
-+		{
-+			if (barrier_->range.overlaps(range))
-+			{
-+				barrier_->signal.server_wait_sync();
-+				barrier_->signal.destroy();
-+				return true;
-+			}
-+
-+			return false;
-+		}), m_barriers.end());
-+	}
-+
-+	void scratch_ring_buffer::push_barrier(u32 start, u32 length)
-+	{
-+		if (!length)
-+		{
-+			return;
-+		}
-+
-+		auto barrier_ = std::make_unique<barrier>();
-+		barrier_->range = utils::address_range32::start_length(start, length);
-+		barrier_->signal.create();
-+		m_barriers.emplace_back(std::move(barrier_));
-+	}
-+}
+ 		const auto allocation = ring_buffer::alloc_from_heap(alloc_size, alignment);
+ 		return { map_internal(allocation.second, alloc_size), allocation.second };
+ 	}
 diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h
 --- a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h
 +++ b/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h
-@@ -1,115 +1,130 @@
--#pragma once
--
--#include "buffer_object.h"
--#include "sync.hpp"
--#include "Utilities/address_range.h"
--
--namespace gl
--{
--	class ring_buffer : public buffer
--	{
--	protected:
--
--		u32 m_data_loc = 0;
--		void* m_memory_mapping = nullptr;
--
--		fence m_fence;
--
--	public:
--		virtual ~ring_buffer() = default;
--
--		virtual void bind() { buffer::bind(); }
--
--		virtual void recreate(GLsizeiptr size, const void* data = nullptr);
--
--		void create(target target_, GLsizeiptr size, const void* data_ = nullptr);
--
--		virtual std::pair<void*, u32> alloc_from_heap(u32 alloc_size, u16 alignment);
--
--		virtual void remove();
--
--		virtual void reserve_storage_on_heap(u32 /*alloc_size*/) {}
--
--		virtual void unmap() {}
--
--		virtual void flush() {}
--
--		virtual void notify();
--	};
--
--	class legacy_ring_buffer final : public ring_buffer
--	{
--		u32 m_mapped_bytes = 0;
--		u32 m_mapping_offset = 0;
--		u32 m_alignment_offset = 0;
--
--	public:
--
--		void recreate(GLsizeiptr size, const void* data = nullptr) override;
--
--		void create(target target_, GLsizeiptr size, const void* data_ = nullptr);
--
--		void reserve_storage_on_heap(u32 alloc_size) override;
--
--		std::pair<void*, u32> alloc_from_heap(u32 alloc_size, u16 alignment) override;
--
--		void remove() override;
--
--		void unmap() override;
--
--		void notify() override {}
--	};
--
--	// A non-persistent ring buffer
--	// Internally maps and unmaps data. Uses persistent storage just like the regular persistent variant
--	// Works around drivers that have issues using mapped data for specific sources (e.g AMD proprietary driver with index buffers)
--	class transient_ring_buffer final : public ring_buffer
--	{
--		bool dirty = false;
--
--		void* map_internal(u32 offset, u32 length);
--
--	public:
--
--		void bind() override;
--
--		void recreate(GLsizeiptr size, const void* data = nullptr) override;
--
--		std::pair<void*, u32> alloc_from_heap(u32 alloc_size, u16 alignment) override;
--
--		void flush() override;
--
--		void unmap() override;
--	};
--
--	// Simple GPU-side ring buffer with no map/unmap semantics
--	class scratch_ring_buffer
--	{
--		struct barrier
--		{
--			fence signal;
--			utils::address_range32 range;
--		};
--
--		buffer m_storage;
--		std::vector<std::unique_ptr<barrier>> m_barriers;
--		u64 m_alloc_pointer = 0;
--
--		void pop_barrier(u32 start, u32 length);
--
--	public:
--
--		scratch_ring_buffer() = default;
--		scratch_ring_buffer(const scratch_ring_buffer&) = delete;
--		~scratch_ring_buffer();
--
--		void create(buffer::target _target, u64 size, u32 usage_flags = 0);
--		void remove();
--
--		u32 alloc(u32 size, u32 alignment);
--		void push_barrier(u32 start, u32 length);
--
--		buffer& get() { return m_storage; }
--		u64 size() const { return m_storage.size(); }
--	};
-+#pragma once
-+
-+#include "buffer_object.h"
-+#include "sync.hpp"
-+#include "Utilities/address_range.h"
-+
-+namespace gl
-+{
-+	class ring_buffer : public buffer
-+	{
-+	protected:
-+
-+		u32 m_data_loc = 0;
+@@ -11,7 +11,22 @@
+ 	protected:
+ 
+ 		u32 m_data_loc = 0;
 +#ifdef CHIMERA_CORE
 +		// chimera: where the driver mapped the buffer is a host address, another
 +		// in every process. It is kept in no savestate (ring_buffer.cpp); the
@@ -900,109 +216,18 @@ diff --git a/rpcs3/Emu/RSX/GL/glutils/ring_buffer.h b/rpcs3/Emu/RSX/GL/glutils/r
 +			operator void*() const { return get(); }
 +		} m_memory_mapping{};
 +#else
-+		void* m_memory_mapping = nullptr;
+ 		void* m_memory_mapping = nullptr;
 +#endif
-+
-+		fence m_fence;
-+
-+	public:
-+		virtual ~ring_buffer() = default;
-+
-+		virtual void bind() { buffer::bind(); }
-+
-+		virtual void recreate(GLsizeiptr size, const void* data = nullptr);
-+
-+		void create(target target_, GLsizeiptr size, const void* data_ = nullptr);
-+
-+		virtual std::pair<void*, u32> alloc_from_heap(u32 alloc_size, u16 alignment);
-+
-+		virtual void remove();
-+
-+		virtual void reserve_storage_on_heap(u32 /*alloc_size*/) {}
-+
-+		virtual void unmap() {}
-+
-+		virtual void flush() {}
-+
-+		virtual void notify();
-+	};
-+
-+	class legacy_ring_buffer final : public ring_buffer
-+	{
-+		u32 m_mapped_bytes = 0;
-+		u32 m_mapping_offset = 0;
-+		u32 m_alignment_offset = 0;
-+
-+	public:
-+
-+		void recreate(GLsizeiptr size, const void* data = nullptr) override;
-+
-+		void create(target target_, GLsizeiptr size, const void* data_ = nullptr);
-+
-+		void reserve_storage_on_heap(u32 alloc_size) override;
-+
-+		std::pair<void*, u32> alloc_from_heap(u32 alloc_size, u16 alignment) override;
-+
-+		void remove() override;
-+
-+		void unmap() override;
-+
-+		void notify() override {}
-+	};
-+
-+	// A non-persistent ring buffer
-+	// Internally maps and unmaps data. Uses persistent storage just like the regular persistent variant
-+	// Works around drivers that have issues using mapped data for specific sources (e.g AMD proprietary driver with index buffers)
-+	class transient_ring_buffer final : public ring_buffer
-+	{
-+		bool dirty = false;
-+
-+		void* map_internal(u32 offset, u32 length);
-+
-+	public:
-+
-+		void bind() override;
-+
-+		void recreate(GLsizeiptr size, const void* data = nullptr) override;
-+
-+		std::pair<void*, u32> alloc_from_heap(u32 alloc_size, u16 alignment) override;
-+
-+		void flush() override;
-+
-+		void unmap() override;
-+	};
-+
-+	// Simple GPU-side ring buffer with no map/unmap semantics
-+	class scratch_ring_buffer
-+	{
-+		struct barrier
-+		{
-+			fence signal;
-+			utils::address_range32 range;
-+		};
-+
-+		buffer m_storage;
-+		std::vector<std::unique_ptr<barrier>> m_barriers;
-+		u64 m_alloc_pointer = 0;
-+
-+		void pop_barrier(u32 start, u32 length);
-+
-+	public:
-+
-+		scratch_ring_buffer() = default;
-+		scratch_ring_buffer(const scratch_ring_buffer&) = delete;
-+		~scratch_ring_buffer();
-+
-+		void create(buffer::target _target, u64 size, u32 usage_flags = 0);
-+		void remove();
-+
-+		u32 alloc(u32 size, u32 alignment);
-+		void push_barrier(u32 start, u32 length);
-+
-+		buffer& get() { return m_storage; }
-+		u64 size() const { return m_storage.size(); }
-+	};
- }
+ 
+ 		fence m_fence;
+ 
+@@ -112,4 +127,4 @@
+ 		buffer& get() { return m_storage; }
+ 		u64 size() const { return m_storage.size(); }
+ 	};
+-}
+\ No newline at end of file
++}
 \ No newline at end of file
 diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 --- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
