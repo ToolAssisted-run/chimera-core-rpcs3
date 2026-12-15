@@ -2,7 +2,7 @@
 //
 // A PlayStation 3 game dumped as a folder is thousands of files and tens of
 // gigabytes, and a chimera project carries FILES, never directory trees
-// (chimera docs/multi-file.md). One archive is a file, so it fits - but only
+// (chimera docs/project.md). One archive is a file, so it fits - but only
 // if it is read the way a disc image is read: entries stay where they are and
 // bytes are pulled out as the machine asks for them. Unpacking an 18 GB disc
 // into the sandbox's memory is not an option.

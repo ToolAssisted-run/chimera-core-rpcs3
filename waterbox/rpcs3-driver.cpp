@@ -1991,9 +1991,10 @@ int chimera_rpcs3_init(const char* work_dir, const char* game_path, const char* 
   // that stands on its own; Emulator::GetBdvdDir mounts /dev_bdvd only when
   // it finds a PS3_GAME directory with a valid PS3_DISC.SFB ABOVE the
   // executable, and a project hands the core FILES, never directory trees
-  // (chimera docs/multi-file.md: a name with a path separator is
-  // structurally invalid), so an EBOOT.BIN lifted out of a dumped disc folder
-  // arrives alone in game/ and there is no disc anywhere to find.
+  // (chimera docs/project.md: a file's name is a bare name; the engine
+  // refuses one with a path separator), so an EBOOT.BIN lifted out of a
+  // dumped disc folder arrives alone in game/ and there is no disc anywhere
+  // to find.
   //
   // What follows is a machine with the program and none of its data. It boots
   // and starts its threads and every one of them then parks on a file that is

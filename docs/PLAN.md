@@ -677,7 +677,8 @@ optimisation. No user interface, no networking, no real audio or input devices.
 
   **A disc folder is not something a project can carry, by design.** chimera's
   content model is a flat set of named files, every byte hashed into the movie
-  (docs/multi-file.md: "a name with a path separator is structurally invalid").
+  (chimera's docs/project.md: the files of a project have bare names; its
+  engine refuses a name with a path separator).
   A disc belongs to it as one image, which is also what a Redump dump is. So
   the fix is not folder support; the fix is that this stops being SILENT. A
   disc game's EBOOT.BIN booted with no /dev_bdvd and no title id is now refused
